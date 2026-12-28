@@ -69,5 +69,6 @@ Stability is a means, not a goal: prioritize views in lists, views under frequen
 ## Limits
 
 - Types from other modules (SPM packages, frameworks) are `unknown` unless they're common SDK value types.
-- SwiftUI's diffing is undocumented; the rules are measured on iOS 27 (simulator) in the repository's Validation/RESULTS.md. Older iOS versions aren't measured yet.
-- A local variable anywhere in the view's methods that shares a property's name hides that property from `closure-captures-self`.
+- SwiftUI's diffing is undocumented; the rules are measured on iOS 26.5 and 27 in the repository's Validation/RESULTS.md. iOS 17 and 18 aren't measured yet.
+- A local variable or parameter that shares a property's name hides that property from `closure-captures-self` in the whole method or computed property that declares it.
+- A finding in an extension that's in another file than its view has its own `file` in `--json`; without one, the finding's `line` is in the view's file.

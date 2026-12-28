@@ -117,7 +117,7 @@ public struct RealityCheck: Codable, Sendable {
         for report in reports {
             for finding in report.findings where finding.rule == "closure-captures-self" {
                 let child = finding.message.split(separator: "`").dropFirst().first.map(String.init) ?? ""
-                flagged[child] = "\(report.name) passes a closure capturing `self` (line \(finding.line))"
+                flagged[child] = "\(report.name) passes a closure capturing `self` (\(describeLine(finding.line, in: finding.file ?? report.file, from: report.file)))"
             }
         }
 

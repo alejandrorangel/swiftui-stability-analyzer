@@ -10,26 +10,21 @@ public enum Analyzer {
         let suppressions = Dictionary(files.map { ($0.path, Suppressions(source: $0.text)) }, uniquingKeysWith: { a, _ in a })
         return index.views.map { view in
             var report = analyze(view, index: index, classifier: classifier)
-            if let suppressions = suppressions[view.file] {
-                let (kept, suppressed) = report.findings.reduce(into: ([Finding](), [Finding]())) { result, finding in
-                    if suppressions.ignores(finding.rule, at: finding.line) {
-                        result.1.append(finding)
-                    } else {
-                        result.0.append(finding)
-                    }
-                }
-                report.findings = kept
-                report.suppressed = suppressed
-                report.stabilityWarningIgnored = suppressions.ignores("stability", at: view.line)
+            // An ignore comment is next to the code it's about, which can be in an extension's file.
+            let isIgnored = { (finding: Finding) in
+                suppressions[finding.file ?? view.file]?.ignores(finding.rule, at: finding.line) == true
             }
+            report.suppressed = report.findings.filter(isIgnored)
+            report.findings.removeAll(where: isIgnored)
+            report.stabilityWarningIgnored = suppressions[view.file]?.ignores("stability", at: view.line) == true
             return report
         }
     }
 
     private static func analyze(_ view: TypeDecl, index: TypeIndex, classifier: Classifier) -> ViewReport {
-        let scope = view.name.split(separator: ".").map(String.init)
+        let scope = view.scope
         var findings: [Finding] = []
-        let bodyReads = view.members.flatMap { members in view.converter.map { BodyReads.find(in: members, converter: $0) } } ?? [:]
+        let bodyReads = BodyReads.find(in: view)
         let properties = view.storedProperties.map { property in
             report(property, view: view, scope: scope, index: index, classifier: classifier, bodyReads: bodyReads, findings: &findings)
         }
@@ -46,12 +41,16 @@ public enum Analyzer {
             }
         }
 
-        if let members = view.members, let converter = view.converter {
-            let scanner = BodyScanner(converter: converter, members: members, index: index, scope: scope, owner: view.name)
-            scanner.walk(members)
-            findings += scanner.findings
+        let members = MemberNames(view.blocks)
+        for block in view.blocks where block.isReported {
+            for item in block.items {
+                let scanner = BodyScanner(block: block, item: item, members: members, index: index, owner: view)
+                scanner.walk(item)
+                findings += scanner.findings
+            }
         }
-        findings.sort { ($0.line, $0.rule) < ($1.line, $1.rule) }
+        // The view's own file first.
+        findings.sort { ($0.file ?? "", $0.line, $0.rule) < ($1.file ?? "", $1.line, $1.rule) }
 
         return ViewReport(
             name: view.name, kind: view.viewKind ?? .view, file: view.file, line: view.line, skippable: skippable,
@@ -92,16 +91,15 @@ public enum Analyzer {
             let referenced = referencedType()
             if let referenced, let source = referenced.updateSource {
                 finding("frequent-updates", .warning,
-                        "`\(property.name)` (\(referenced.name)) looks like it publishes on a timer or display link (`\(source.text)` at line \(source.line)), and every @Published change re-runs all of \(entryPoint). Move the fast-changing value into a small child view that observes it, or into an @Observable property read only there. Confirm with `let _ = Self._printChanges()` in body.")
+                        "`\(property.name)` (\(referenced.name)) looks like it publishes on a timer or display link (`\(source.text)` at \(source.place)), and every @Published change re-runs all of \(entryPoint). Move the fast-changing value into a small child view that observes it, or into an @Observable property read only there. Confirm with `let _ = Self._printChanges()` in body.")
             } else {
                 finding("observable-object", .info,
                         "`\(property.name)` is an ObservableObject: any @Published change re-runs all of \(entryPoint). If it publishes often (playback, timers, scrolling, gestures), confirm with `let _ = Self._printChanges()` in body and move the fast-changing value into a child view or an @Observable property.")
             }
         }
         func referencedType() -> TypeDecl? {
-            guard case .named(let name, _) = property.type?.unwrapped,
-                  let qualified = index.resolve(name, scope: scope) else { return nil }
-            return index.types[qualified]
+            guard case .named(let name, _) = property.type?.unwrapped else { return nil }
+            return index.resolve(name, scope: scope, file: view.file)
         }
 
         let entryPoint = "`\(view.name).\((view.viewKind ?? .view).entryPoint)`"
@@ -123,7 +121,7 @@ public enum Analyzer {
             if ["State", "Environment"].contains(wrapper), let referenced, referenced.isObservable,
                let source = referenced.updateSource {
                 finding("frequent-updates", .info,
-                        "`\(property.name)` (\(referenced.name)) looks like it updates on a timer or display link (`\(source.text)` at line \(source.line)). Only views that read the changing property re-run, but each of those re-runs per update: keep those reads in small child views.")
+                        "`\(property.name)` (\(referenced.name)) looks like it updates on a timer or display link (`\(source.text)` at \(source.place)). Only views that read the changing property re-run, but each of those re-runs per update: keep those reads in small child views.")
             }
             // A class in @State only goes wrong when body reads it: SwiftUI doesn't re-run body when it changes.
             // Holding one to pass to children, or for event handlers only, is a deliberate pattern.
@@ -131,10 +129,10 @@ public enum Analyzer {
                let read = bodyReads[property.name] {
                 if referenced.conformances.contains("ObservableObject") {
                     finding("state-observable-object", .warning,
-                            "`\(property.name)` is an ObservableObject held in @State, and body reads `\(read.text)` (line \(read.line)), but @State doesn't subscribe to it: this view won't update when it publishes. Use @StateObject if it's created here, or read it in a child that observes it with @ObservedObject.")
+                            "`\(property.name)` is an ObservableObject held in @State, and body reads `\(read.text)` (\(read.place)), but @State doesn't subscribe to it: this view won't update when it publishes. Use @StateObject if it's created here, or read it in a child that observes it with @ObservedObject.")
                 } else {
                     finding("state-plain-class", .warning,
-                            "Body reads `\(read.text)` (line \(read.line)), but `\(referenced.name)` isn't observable, so changing it won't re-run body. Make it @Observable, or keep the value in @State itself.")
+                            "Body reads `\(read.text)` (\(read.place)), but `\(referenced.name)` isn't observable, so changing it won't re-run body. Make it @Observable, or keep the value in @State itself.")
                 }
             }
             return result
@@ -168,7 +166,7 @@ public enum Analyzer {
             result.reason = "type not written out; add a type annotation"
             return result
         }
-        let classification = classifier.classify(type, generics: view.genericParameters, scope: scope)
+        let classification = classifier.classify(type, generics: view.genericParameters, scope: scope, file: view.file)
         result.stability = classification.stability
         result.reason = classification.reason
 
@@ -196,37 +194,43 @@ public enum Analyzer {
     }
 }
 
-/// Patterns inside a view's members that cost work or identity on every `body` evaluation.
+/// Patterns inside one of a view's members that cost work or identity on every `body` evaluation.
 private final class BodyScanner: SyntaxVisitor {
     let converter: SourceLocationConverter
     let index: TypeIndex
-    let scope: [String]
-    let owner: String
+    let owner: TypeDecl
+    /// The file being scanned, which is another than the owner's for some extensions.
+    let file: String
     /// The owner's properties and methods: referencing one inside a closure captures `self`.
     let memberNames: Set<String>
     let methodNames: Set<String>
     var findings: [Finding] = []
 
-    init(converter: SourceLocationConverter, members: MemberBlockSyntax, index: TypeIndex, scope: [String], owner: String) {
-        self.converter = converter
+    init(block: MemberBlock, item: MemberBlockItemSyntax, members: MemberNames, index: TypeIndex, owner: TypeDecl) {
+        self.converter = block.converter
+        self.file = block.file
         self.index = index
-        self.scope = scope
         self.owner = owner
-        let decls = members.members.map(\.decl)
-        methodNames = Set(decls.compactMap { $0.as(FunctionDeclSyntax.self)?.name.text })
-        let properties = decls.compactMap { $0.as(VariableDeclSyntax.self) }
-            .filter { !$0.modifiers.contains { $0.name.text == "static" } }
-            .flatMap(\.bindings).compactMap { $0.pattern.as(IdentifierPatternSyntax.self)?.identifier.text }
         // `let model = self.model` in `body` and then `{ model.select(1) }` captures the local copy, not `self`.
-        let locals = LocalNames()
-        for decl in decls {
-            if let function = decl.as(FunctionDeclSyntax.self), let body = function.body { locals.walk(body) }
-            if let variable = decl.as(VariableDeclSyntax.self) {
-                for binding in variable.bindings { if let accessors = binding.accessorBlock { locals.walk(accessors) } }
-            }
-        }
-        memberNames = methodNames.union(properties).subtracting(locals.names)
+        let locals = LocalNames.find(in: item)
+        methodNames = members.methods.subtracting(locals)
+        memberNames = methodNames.union(members.properties.subtracting(locals))
         super.init(viewMode: .sourceAccurate)
+    }
+
+    private func report(_ rule: String, _ severity: Severity, _ message: String, line: Int) {
+        findings.append(Finding(rule: rule, severity: severity, message: message, line: line,
+                                file: file == owner.file ? nil : file))
+    }
+
+    /// The type a call creates: `Row(…)`, `Row<Int>(…)`, `Settings.Row(…)`.
+    private func calledType(_ call: FunctionCallExprSyntax) -> TypeDecl? {
+        var callee = call.calledExpression
+        if let specialized = callee.as(GenericSpecializationExprSyntax.self) { callee = specialized.expression }
+        guard callee.is(DeclReferenceExprSyntax.self) || callee.is(MemberAccessExprSyntax.self) else { return nil }
+        let path = callee.trimmedDescription
+        guard path.split(separator: ".").allSatisfy({ $0.first?.isUppercase == true }) else { return nil }
+        return index.resolve(path, scope: owner.scope, file: file)
     }
 
     /// `Child(action: { flag.toggle() })`, `Child(action: noop)`, `Card { Text(title) }`: a closure argument that
@@ -250,9 +254,7 @@ private final class BodyScanner: SyntaxVisitor {
             }
             guard let reason else { continue }
             let argument = label == "trailing closure" ? "its trailing closure" : "`\(label):`"
-            findings.append(Finding(rule: "closure-captures-self", severity: .warning,
-                                    message: "The closure passed to `\(child)` as \(argument) \(reason), so it captures `self` and differs whenever `\(owner)`'s own state or inputs change: `\(child)` re-runs each time. Capture only what it needs, e.g. `{ [model] in model.select(item) }`, or move the action to a model object.",
-                                    line: line))
+            report("closure-captures-self", .warning, "The closure passed to `\(child)` as \(argument) \(reason), so it captures `self` and differs whenever `\(owner.name)`'s own state or inputs change: `\(child)` re-runs each time. Capture only what it needs, e.g. `{ [model] in model.select(item) }`, or move the action to a model object.", line: line)
         }
     }
 
@@ -260,27 +262,23 @@ private final class BodyScanner: SyntaxVisitor {
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let line = node.startLocation(converter: converter).line
         let callee = node.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text
 
         // An Equatable child decides with its own `==`, which usually leaves closures out (measured).
-        if let callee, let qualified = index.resolve(callee, scope: scope), let child = index.types[qualified],
-           child.viewKind != nil, !child.isEquatable {
-            checkCapturedSelf(node, child: callee, line: line)
+        if let child = calledType(node), child.viewKind != nil, !child.isEquatable {
+            checkCapturedSelf(node, child: child.scope.last ?? child.name, line: line)
         }
         if callee == "AnyView" {
-            findings.append(Finding(rule: "any-view", severity: .info,
-                                    message: "AnyView erases the view's type: SwiftUI can't diff it structurally. Prefer @ViewBuilder or `some View`.",
-                                    line: line))
+            report("any-view", .info, "AnyView erases the view's type: SwiftUI can't diff it structurally. Prefer @ViewBuilder or `some View`.", line: line)
         }
         if callee == "ForEach" || callee == "List" {
             let id = node.arguments.first { $0.label?.text == "id" }?.expression.trimmedDescription
             if id == "\\.self" {
-                findings.append(Finding(rule: "foreach-id-self", severity: .info,
-                                        message: "\(callee!)(id: \\.self) identifies rows by value: duplicate or edited values change identity and break animations. Prefer Identifiable or a stable id.",
-                                        line: line))
+                report("foreach-id-self", .info, "\(callee!)(id: \\.self) identifies rows by value: duplicate or edited values change identity and break animations. Prefer Identifiable or a stable id.", line: line)
             }
             if let data = node.arguments.first, data.label == nil {
                 let text = data.expression.trimmedDescription
@@ -289,14 +287,10 @@ private final class BodyScanner: SyntaxVisitor {
                 let idRoot = id?.split(separator: ".").dropFirst().first
                 let identifiesElement = idRoot == "element" || idRoot == "1"
                 if text.hasSuffix(".indices") || (calls.contains("enumerated") && !identifiesElement) {
-                    findings.append(Finding(rule: "foreach-indices", severity: .warning,
-                                            message: "\(callee!) over `\(text)` ties row identity to position: inserting or deleting re-identifies every row after it.",
-                                            line: line))
+                    report("foreach-indices", .warning, "\(callee!) over `\(text)` ties row identity to position: inserting or deleting re-identifies every row after it.", line: line)
                 } else if let transform = ["filter", "sorted", "map", "compactMap", "reversed", "prefix", "shuffled"]
                     .first(where: calls.contains) {
-                    findings.append(Finding(rule: "foreach-inline-transform", severity: .warning,
-                                            message: "\(callee!) over `\(text)` runs .\(transform) on every body evaluation and builds a new collection each time. Compute it once in the model.",
-                                            line: line))
+                    report("foreach-inline-transform", .warning, "\(callee!) over `\(text)` runs .\(transform) on every body evaluation and builds a new collection each time. Compute it once in the model.", line: line)
                 }
             }
         }
@@ -431,41 +425,100 @@ private final class SelfCaptureScanner: SyntaxVisitor {
     }
 }
 
-/// Names bound by `let` / `var` inside function and accessor bodies.
+/// Names a member binds itself: `let` / `var` inside its body, and a function's parameters.
 private final class LocalNames: SyntaxVisitor {
-    var names: Set<String> = []
+    private var names: Set<String> = []
 
-    init() { super.init(viewMode: .sourceAccurate) }
+    static func find(in item: MemberBlockItemSyntax) -> Set<String> {
+        let visitor = LocalNames(viewMode: .sourceAccurate)
+        if let variable = item.decl.as(VariableDeclSyntax.self) {
+            // Not the binding's own pattern, which names the member.
+            for binding in variable.bindings { if let accessors = binding.accessorBlock { visitor.walk(accessors) } }
+        } else if item.decl.is(FunctionDeclSyntax.self) || item.decl.is(InitializerDeclSyntax.self) || item.decl.is(SubscriptDeclSyntax.self) {
+            visitor.walk(item.decl)
+        }
+        return visitor.names
+    }
 
     override func visit(_ node: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
         names.insert(node.identifier.text)
         return .visitChildren
     }
+
+    override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
+        names.insert((node.secondName ?? node.firstName).text)
+        return .visitChildren
+    }
 }
 
 /// Properties of the view's members read while `body` is computed (`box.offset`, `self.store.items`), by member
-/// name, first read only. Reads inside event handlers (`on…` modifiers, `Button` actions, `task`, `Task {}`,
+/// name, first read only. Starts at `body` and follows the computed properties it uses and the methods it calls,
+/// in extensions too. Reads inside event handlers (`on…` modifiers, `Button` actions, `task`, `Task {}`,
 /// `action:` / `perform:` arguments) run later, so they don't count; passing the member itself (`Child(store:
 /// store)`) isn't a read.
 struct BodyReads {
     struct Read {
         var text: String
-        var line: Int
+        /// `line 12`, or `line 12 of Home+Rows.swift`.
+        var place: String
     }
 
-    static func find(in members: MemberBlockSyntax, converter: SourceLocationConverter) -> [String: Read] {
-        let scanner = Scanner(converter: converter)
-        scanner.walk(members)
-        return scanner.reads
+    /// What SwiftUI calls on every update. (`makeUIView` runs once.)
+    private static let entryPoints = [
+        "body", "updateUIView", "updateUIViewController", "updateNSView", "updateNSViewController",
+    ]
+
+    static func find(in view: TypeDecl) -> [String: Read] {
+        var code: [String: [(node: Syntax, block: MemberBlock)]] = [:]
+        // `action: save` only passes the method on: it runs later, unlike `save()` or a computed property.
+        let methods = MemberNames(view.blocks).methods
+        for block in view.blocks {
+            for item in block.items {
+                if let function = item.decl.as(FunctionDeclSyntax.self), let body = function.body {
+                    code[function.name.text, default: []].append((Syntax(body), block))
+                } else if let variable = item.decl.as(VariableDeclSyntax.self) {
+                    for binding in variable.bindings {
+                        guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
+                              let accessors = binding.accessorBlock else { continue }
+                        code[name, default: []].append((Syntax(accessors), block))
+                    }
+                }
+            }
+        }
+        var reads: [String: Read] = [:]
+        var pending = entryPoints
+        var visited = Set(entryPoints)
+        while !pending.isEmpty {
+            for (node, block) in code[pending.removeFirst()] ?? [] {
+                let scanner = Scanner(block: block, viewFile: view.file)
+                scanner.walk(node)
+                reads.merge(scanner.reads) { first, _ in first }
+                pending += scanner.uses.filter { $0.isCalled || !methods.contains($0.name) }.map(\.name)
+                    .filter { visited.insert($0).inserted }
+            }
+        }
+        return reads
     }
 
     private final class Scanner: SyntaxVisitor {
-        let converter: SourceLocationConverter
+        let block: MemberBlock
+        let viewFile: String
         var reads: [String: Read] = [:]
+        /// Names this code mentions that can be the view's members, and whether it calls them.
+        var uses: [(name: String, isCalled: Bool)] = []
 
-        init(converter: SourceLocationConverter) {
-            self.converter = converter
+        init(block: MemberBlock, viewFile: String) {
+            self.block = block
+            self.viewFile = viewFile
             super.init(viewMode: .sourceAccurate)
+        }
+
+        override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+            let member = node.parent?.as(MemberAccessExprSyntax.self)
+            if let member, member.declName.id == node.id, member.base?.trimmedDescription != "self" { return .visitChildren }
+            let callee = member.map(Syntax.init) ?? Syntax(node)
+            uses.append((node.baseName.text, callee.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.id == callee.id))
+            return .visitChildren
         }
 
         // Nested types are separate views.
@@ -485,7 +538,8 @@ struct BodyReads {
                 name = inner.declName.baseName.text
             }
             if let name, reads[name] == nil {
-                reads[name] = Read(text: node.trimmedDescription, line: node.startLocation(converter: converter).line)
+                reads[name] = Read(text: node.trimmedDescription, place: describeLine(
+                    node.startLocation(converter: block.converter).line, in: block.file, from: viewFile))
             }
             return .visitChildren
         }

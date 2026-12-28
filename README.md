@@ -113,7 +113,7 @@ The rules are measured, not guessed: [Validation/RESULTS.md](Validation/RESULTS.
 ~ ProfileView.user: User stable → User unstable   ← regression
 ```
 
-What's analyzed: structs conforming to `View`, `ViewModifier` (`body(content:)`), and `UIViewRepresentable` / `UIViewControllerRepresentable` / their AppKit equivalents (SwiftUI compares their stored properties before calling `update…`). All `#if` branches are read, since the analyzer doesn't know your build settings; two declarations with the same name in different branches are both reported (the second as `Name #2` in the baseline).
+What's analyzed: structs conforming to `View`, `ViewModifier` (`body(content:)`), and `UIViewRepresentable` / `UIViewControllerRepresentable` / their AppKit equivalents (SwiftUI compares their stored properties before calling `update…`). Conformance through your own protocols and typealiases counts (`protocol Screen: View`), and so do members in extensions, in any analyzed file: a finding there is reported at the extension's line, with its own `file` in `--json`. All `#if` branches are read, since the analyzer doesn't know your build settings; two declarations with the same name in different branches are both reported (the second as `Name #2` in the baseline).
 
 In Xcode, only `warning` findings and views that can't skip are reported (Xcode drops info-level notes from plugins); `info` findings appear only in `analyze` output, and totals in the build-log summary. Each plugin run also writes the full JSON report (`<Target>.stability.json`) to the plugin's output directory in DerivedData (`…/BuildToolPluginIntermediates/…/SwiftUIStabilityPlugin/`).
 

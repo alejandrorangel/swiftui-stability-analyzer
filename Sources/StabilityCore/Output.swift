@@ -14,10 +14,10 @@ public enum TextReport {
                 lines.append("  \(status.padding(toLength: 9, withPad: " ", startingAt: 0))\(wrapper)\(property.name): \(property.type)  — \(property.reason)")
             }
             for finding in report.findings {
-                lines.append("  \(finding.severity.rawValue) [\(finding.rule)] line \(finding.line): \(finding.message)")
+                lines.append("  \(finding.severity.rawValue) [\(finding.rule)] \(describeLine(finding.line, in: finding.file ?? report.file, from: report.file)): \(finding.message)")
             }
             if !report.suppressed.isEmpty {
-                lines.append("  (\(report.suppressed.count) suppressed: \(report.suppressed.map { "\($0.rule) line \($0.line)" }.joined(separator: ", ")))")
+                lines.append("  (\(report.suppressed.count) suppressed: \(report.suppressed.map { "\($0.rule) \(describeLine($0.line, in: $0.file ?? report.file, from: report.file))" }.joined(separator: ", ")))")
             }
             lines.append("")
         }
@@ -65,17 +65,17 @@ public enum XcodeDiagnostics {
 
     public static func render(_ reports: [ViewReport], includeInfo: Bool = false) -> String {
         let cwd = FileManager.default.currentDirectoryPath
+        // Xcode only links a diagnostic to the editor when the path is absolute.
+        let absolute = { (path: String) in path.hasPrefix("/") ? path : "\(cwd)/\(path)" }
         var lines: [String] = []
         for report in reports {
-            // Xcode only links a diagnostic to the editor when the path is absolute.
-            let file = report.file.hasPrefix("/") ? report.file : "\(cwd)/\(report.file)"
             if report.skippable == .no, !report.stabilityWarningIgnored {
                 let unstable = report.comparedProperties.filter { $0.stability == .unstable }.map(\.name)
-                lines.append("\(file):\(report.line):1: warning: `\(report.name)` can't skip \(report.kind.entryPoint); unstable inputs: \(unstable.joined(separator: ", ")) [stability]")
+                lines.append("\(absolute(report.file)):\(report.line):1: warning: `\(report.name)` can't skip \(report.kind.entryPoint); unstable inputs: \(unstable.joined(separator: ", ")) [stability]")
             }
             for finding in report.findings where includeInfo || finding.severity == .warning {
                 let level = finding.severity == .warning ? "warning" : "note"
-                lines.append("\(file):\(finding.line):1: \(level): \(finding.message) [\(finding.rule)]")
+                lines.append("\(absolute(finding.file ?? report.file)):\(finding.line):1: \(level): \(finding.message) [\(finding.rule)]")
             }
         }
         return lines.joined(separator: "\n")

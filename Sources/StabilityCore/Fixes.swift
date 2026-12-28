@@ -10,13 +10,18 @@ public enum Fixes {
     public static func captureClosureDependencies(in source: String, line: Int) throws -> String {
         let file = ParsedFile(source)
         guard let closure = file.innermost(ClosureExprSyntax.self, at: line, where: { $0.parent?.is(LabeledExprSyntax.self) == true || $0.parent?.is(FunctionCallExprSyntax.self) == true }),
-              let owner = file.innermost(StructDeclSyntax.self, containing: Syntax(closure)) else {
+              let ownerName = file.typeName(containing: Syntax(closure)) else {
             throw FixError("Put the cursor on a closure passed to a view, e.g. `Row(onTap: { … })`.")
         }
-        let members = MemberNames(owner.memberBlock)
+        // The view's extensions in this file count too: a method declared there also needs `self`.
+        let index = TypeIndex(files: [SourceFile(path: "buffer.swift", text: source)])
+        guard let owner = index.resolve(ownerName, scope: [], file: "buffer.swift") else {
+            throw FixError("`\(ownerName)` is declared in another file, so its properties aren't visible here. Capture what the closure reads by hand.")
+        }
+        let members = MemberNames(owner.blocks)
         let usage = ClosureUsage(closure: closure, members: members)
         if let method = usage.methods.first {
-            throw FixError("The closure calls `\(method)`, a method of `\(owner.name.text)`, so it needs `self`. Move the action to a model object (e.g. `model.\(method)()`), then run this again.")
+            throw FixError("The closure calls `\(method)`, a method of `\(owner.name)`, so it needs `self`. Move the action to a model object (e.g. `model.\(method)()`), then run this again.")
         }
         if usage.capturesSelfExplicitly {
             throw FixError("The closure uses `self` explicitly; capture the values it needs instead.")
@@ -25,7 +30,7 @@ public enum Fixes {
             throw FixError("The closure changes `\(written)`, so capturing a copy would break it. Move the change to a model object, or pass a Binding to the child.")
         }
         guard !usage.read.isEmpty else {
-            throw FixError("This closure doesn't read anything from `\(owner.name.text)`: it already compares equal.")
+            throw FixError("This closure doesn't read anything from `\(owner.name)`: it already compares equal.")
         }
         let names = usage.read.joined(separator: ", ")
         if let signature = closure.signature {
@@ -47,18 +52,17 @@ public enum Fixes {
         guard let decl = file.innermost(StructDeclSyntax.self, at: line) else {
             throw FixError("Put the cursor inside the view's declaration.")
         }
-        let conformances = decl.inheritanceClause?.inheritedTypes.map { stripModule($0.type.trimmedDescription) } ?? []
-        if conformances.contains("Equatable") {
+        let index = TypeIndex(files: [SourceFile(path: "buffer.swift", text: source)])
+        let declared = index.declarations.first { $0.kind == .struct && $0.line == file.line(of: decl) && $0.scope.last == decl.name.text }
+        if declared?.isEquatable == true {
             throw FixError("`\(decl.name.text)` is already Equatable.")
         }
-        let index = TypeIndex(files: [SourceFile(path: "buffer.swift", text: source)])
-        let scope = decl.name.text
         var comparisons: [String] = []
         var skipped: [String] = []
         let owned: Set<String> = ["State", "StateObject", "Environment", "EnvironmentObject", "FocusState",
                                   "AccessibilityFocusState", "GestureState", "AppStorage", "SceneStorage",
                                   "Namespace", "ScaledMetric", "Query", "FetchRequest", "SectionedFetchRequest"]
-        for property in index.types.values.first(where: { $0.name.hasSuffix(scope) && $0.line == file.line(of: decl) })?.storedProperties ?? [] {
+        for property in declared?.storedProperties ?? [] {
             if let wrapper = property.wrapper, owned.contains(wrapper) { continue }
             if property.type?.isFunction == true {
                 skipped.append(property.name)
@@ -67,7 +71,7 @@ public enum Fixes {
             let isObject: Bool = {
                 if property.wrapper == "ObservedObject" || property.wrapper == "Bindable" { return true }
                 guard case .named(let name, _)? = property.type?.unwrapped,
-                      let qualified = index.resolve(name, scope: [scope]), let type = index.types[qualified] else { return false }
+                      let type = index.resolve(name, scope: declared?.scope ?? [], file: "buffer.swift") else { return false }
                 return type.kind == .class || type.kind == .actor
             }()
             comparisons.append(isObject ? "lhs.\(property.name) === rhs.\(property.name)" : "lhs.\(property.name) == rhs.\(property.name)")
@@ -217,13 +221,21 @@ private struct ParsedFile {
         return finder.nodes.reversed().lazy.compactMap { $0.as(T.self) }.first(where: filter)
     }
 
-    func innermost<T: SyntaxProtocol>(_ type: T.Type, containing node: Syntax) -> T? {
+    /// The qualified name of the struct (or extended type) a node is in.
+    func typeName(containing node: Syntax) -> String? {
+        var names: [String] = []
         var current = node.parent
         while let candidate = current {
-            if let match = candidate.as(T.self) { return match }
+            if let decl = candidate.as(ExtensionDeclSyntax.self) {
+                names.insert(decl.extendedType.trimmedDescription, at: 0)
+            } else if let decl = candidate.as(StructDeclSyntax.self) {
+                names.insert(decl.name.text, at: 0)
+            } else if !names.isEmpty, let decl = candidate.asProtocol(NamedDeclSyntax.self), candidate.isProtocol(DeclGroupSyntax.self) {
+                names.insert(decl.name.text, at: 0)
+            }
             current = candidate.parent
         }
-        return nil
+        return names.isEmpty ? nil : names.joined(separator: ".")
     }
 
     func indentation(ofLineContaining position: AbsolutePosition) -> String {
@@ -262,13 +274,13 @@ private final class LineFinder: SyntaxAnyVisitor {
     }
 }
 
-/// A view's properties and methods; locals in its bodies shadow them (see `BodyScanner`).
+/// A view's properties and methods, extensions' included; locals in its bodies shadow them (see `BodyScanner`).
 struct MemberNames {
     let properties: Set<String>
     let methods: Set<String>
 
-    init(_ members: MemberBlockSyntax) {
-        let decls = members.members.map(\.decl)
+    init(_ blocks: [MemberBlock]) {
+        let decls = blocks.flatMap(\.items).map(\.decl)
         methods = Set(decls.compactMap { $0.as(FunctionDeclSyntax.self)?.name.text })
         properties = Set(decls.compactMap { $0.as(VariableDeclSyntax.self) }
             .filter { !$0.modifiers.contains { $0.name.text == "static" } }

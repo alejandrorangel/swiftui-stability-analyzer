@@ -1,4 +1,16 @@
+import Foundation
 import SwiftSyntax
+
+/// What makes a class publish at a high rate, and where: `line 12`, or `line 12 of Player+Clock.swift`.
+struct UpdateSource {
+    var text: String
+    var place: String
+}
+
+/// `line 12`, with the file's name when it isn't the one the reader is looking at.
+func describeLine(_ line: Int, in file: String, from current: String) -> String {
+    file == current ? "line \(line)" : "line \(line) of \((file as NSString).lastPathComponent)"
+}
 
 /// Finds a display link, timer or polling loop in a class that writes observed state on every tick, which
 /// re-runs the body of each view observing it at that rate.
@@ -7,32 +19,33 @@ import SwiftSyntax
 /// methods). A write in a block that then leaves the loop (`finished = true; break`) is one-shot and doesn't count,
 /// and a `sleep` outside any loop is a delay, not a tick.
 struct UpdateSourceFinder {
+    let type: TypeDecl
     let tracked: Set<String>
-    let converter: SourceLocationConverter
-    /// Method bodies by base name (overloads merged).
+    /// Method bodies by base name (overloads merged), extensions' included.
     private var methods: [String: [Syntax]] = [:]
 
-    init(members: [MemberBlockItemSyntax], tracked: Set<String>, converter: SourceLocationConverter) {
+    init(type: TypeDecl, tracked: Set<String>) {
+        self.type = type
         self.tracked = tracked
-        self.converter = converter
-        for member in members {
+        guard !tracked.isEmpty else { return }
+        for member in type.blocks.flatMap(\.items) {
             if let function = member.decl.as(FunctionDeclSyntax.self), let body = function.body {
                 methods[function.name.text, default: []].append(Syntax(body))
             }
         }
-        self.members = members
     }
 
-    private let members: [MemberBlockItemSyntax]
-
-    func find() -> (text: String, line: Int)? {
+    func find() -> UpdateSource? {
         guard !tracked.isEmpty else { return nil }
-        let markers = MarkerScanner()
-        for member in members { markers.walk(member) }
-        for marker in markers.found {
-            guard let region = region(for: marker) else { continue }
-            if writesTrackedState(region) {
-                return (marker.text, marker.node.startLocation(converter: converter).line)
+        for block in type.blocks {
+            let markers = MarkerScanner()
+            for member in block.items { markers.walk(member) }
+            for marker in markers.found {
+                guard let region = region(for: marker) else { continue }
+                if writesTrackedState(region) {
+                    let line = marker.node.startLocation(converter: block.converter).line
+                    return UpdateSource(text: marker.text, place: describeLine(line, in: block.file, from: type.file))
+                }
             }
         }
         return nil

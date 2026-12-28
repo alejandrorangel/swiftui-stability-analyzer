@@ -72,5 +72,6 @@ First real-app run (a production app plus its SwiftUI package, 116 views):
 ## Known limits
 
 - Purely syntactic: types from other modules are `unknown` (Phase 1 config fixes the common ones). Protocol existentials are `unknown`.
-- Name resolution is by scope then simple name; two types with the same name in different modules can be confused.
+- Name resolution is by scope, aware of `private` types and imported module names; what it can't resolve is `unknown`, not guessed. Two non-private types with the same name in different modules can still be confused.
+- Generic arguments aren't substituted (`Box<AnyView>` is `runtime`), and a conditional conformance (`extension Box: Equatable where …`) counts as unconditional.
 - Finding rules are heuristics over the syntax tree (e.g. `.filter` anywhere in a `ForEach` data argument).

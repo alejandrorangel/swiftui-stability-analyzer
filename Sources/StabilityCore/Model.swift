@@ -64,6 +64,8 @@ public struct Finding: Codable, Equatable, Sendable {
     public var severity: Severity
     public var message: String
     public var line: Int
+    /// The file `line` is in, when it isn't the view's own: the finding is in an extension declared elsewhere.
+    public var file: String?
 }
 
 public struct ViewReport: Codable, Sendable {
