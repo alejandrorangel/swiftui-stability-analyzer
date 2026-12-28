@@ -23,6 +23,7 @@ jobs:
           # The oldest version the README promises.
           - { runner: macos-15, xcode: "16.0" }
           - { runner: macos-26, xcode: "26.6" }
+          - { runner: xcode-27, xcode: "27.1" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
