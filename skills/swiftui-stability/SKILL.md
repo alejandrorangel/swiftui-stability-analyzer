@@ -18,7 +18,7 @@ In Xcode, the same analysis runs as the **SwiftUIStabilityPlugin** build tool pl
    `swiftui-stability analyze <AppSourcesDir> --unstable-only` — what needs attention.
    `swiftui-stability analyze <AppSourcesDir> --json` — everything, structured, when you'll parse it.
 2. **Before editing a view, note its verdict; after editing, run it again** and make sure nothing got worse (`skippable: yes` → `no`, `stable` → `unstable`).
-3. **If the project has a baseline** (`stability/baseline.stability`), run `swiftui-stability check <AppSourcesDir>`. Exit status 1 means something changed: fix regressions; if a change is intended, run `swiftui-stability dump <AppSourcesDir>` and commit the updated baseline with the code.
+3. **If the project has a baseline** (`stability/baseline.stability`), run `swiftui-stability check <AppSourcesDir>`. Exit status 1 means something changed (skippability, a property's stability, or the number of warnings of a rule): fix regressions; if a change is intended, run `swiftui-stability dump <AppSourcesDir>` and commit the updated baseline with the code.
 
 ## Measuring at runtime
 
