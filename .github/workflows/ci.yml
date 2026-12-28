@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks; every push to main is checked.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (Xcode ${{ matrix.xcode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest version the README promises.
+          - { runner: macos-15, xcode: "16.0" }
+          - { runner: macos-26, xcode: "26.6" }
+          - { runner: xcode-27, xcode: "27.1" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift --version
+      - name: Test
+        run: swift test
+      - name: Build the plugin demo
+        # The plugin's warnings are the product: a build that succeeds without them is a failure.
+        shell: bash
+        run: |
+          swift build --package-path Examples/PluginDemo 2>&1 | tee demo.log
+          grep -q "\[stored-view-builder\]" demo.log
+
+  extension:
+    name: Editor extension
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build (ad-hoc signed)
+        run: >
+          xcodebuild -project EditorExtension/SwiftUIStability.xcodeproj -scheme SwiftUIStability
+          -destination "generic/platform=macOS" CODE_SIGN_IDENTITY=- build
