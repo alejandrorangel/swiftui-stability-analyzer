@@ -170,16 +170,17 @@ public enum Analyzer {
         result.stability = classification.stability
         result.reason = classification.reason
 
-        if type.isFunction {
+        if type.isFunction, !view.isEquatable {
             if case .named(let name, _)? = closureResult(property.typeText), view.genericParameters.contains(name) {
                 finding("stored-view-builder", .warning,
                         "`\(property.name)` stores a view-building closure. Callers usually build content from their own state (`\(view.name) { Text(title) }`), which captures their `self`, so \(entryPoint) re-runs on every caller update. Store the built view instead (`let \(property.name): \(name)`, built in `init(@ViewBuilder \(property.name): () -> \(name))`).")
-            } else if !view.isEquatable {
+            } else {
                 finding("closure-property", .info,
                         "`\(property.name)` is a closure. SwiftUI compares closures by what they capture: a caller passing a closure that reads its own state (`self`) makes \(entryPoint) re-run on every caller update (see `closure-captures-self` at call sites). If that's unavoidable and this view is expensive, make it Equatable without the closure.")
             }
         }
-        if case .named(let name, _) = type.unwrapped, stripModule(name) == "AnyView" {
+        // An Equatable view decides with its own `==`, whatever its inputs are.
+        if !view.isEquatable, case .named(let name, _) = type.unwrapped, stripModule(name) == "AnyView" {
             finding("any-view", .warning, "`\(property.name)` is an AnyView, which never compares equal (measured), so \(entryPoint) re-runs on every parent update. Prefer a generic `Content: View` parameter.")
         }
         return result

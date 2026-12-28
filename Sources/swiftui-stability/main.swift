@@ -101,7 +101,7 @@ struct Dump: ParsableCommand {
 struct Check: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Compare against the baseline and fail on changes (like Compose's stabilityCheck).",
-        discussion: "Exit status 1 when the check fails. Accept intended changes by running `dump` again and committing the file."
+        discussion: "Compares each view's skippability, property stability and number of warnings per rule. Exit status 1 when the check fails. Accept intended changes by running `dump` again and committing the file."
     )
 
     @OptionGroup var sources: Sources
@@ -109,7 +109,7 @@ struct Check: ParsableCommand {
     @Option(name: [.short, .long], help: "Committed baseline file.")
     var baseline = "stability/baseline.stability"
 
-    @Flag(help: "Fail only on regressions (a view or property getting less stable), not on every change.")
+    @Flag(help: "Fail only on regressions (a view or property getting less stable, or a new warning), not on every change.")
     var ignoreNonRegressive = false
 
     @Flag(help: "Pass when the baseline file doesn't exist yet.")
@@ -131,9 +131,15 @@ struct Check: ParsableCommand {
         let failing = changes.filter { $0.regression || !ignoreNonRegressive }
 
         if json {
-            struct Result: Encodable { var passed: Bool; var changes: [BaselineChange] }
-            print(try JSON.encode(Result(passed: failing.isEmpty, changes: changes)))
-        } else if changes.isEmpty {
+            struct Result: Encodable { var passed: Bool; var changes: [BaselineChange]; var warningsCompared: Bool }
+            print(try JSON.encode(Result(passed: failing.isEmpty, changes: changes, warningsCompared: committed.recordsWarnings)))
+            if !failing.isEmpty { throw ExitCode(1) }
+            return
+        }
+        if !committed.recordsWarnings {
+            print("Note: \(baseline) doesn't record warnings yet, so new ones aren't checked. Run `swiftui-stability dump` and commit it.\n")
+        }
+        if changes.isEmpty {
             print("Stability matches \(baseline).")
         } else {
             for change in changes {

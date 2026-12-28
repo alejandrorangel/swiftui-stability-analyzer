@@ -176,7 +176,7 @@ List several rules separated by commas, or leave out the rule to silence every f
 
 ## CI (GitHub Actions)
 
-Commit a baseline (`swiftui-stability dump MyApp/` → `stability/baseline.stability`), then fail pull requests that make views less stable:
+Commit a baseline (`swiftui-stability dump MyApp/` → `stability/baseline.stability`), then fail pull requests that make views less stable or add warnings:
 
 ```yaml
 - name: SwiftUI stability
@@ -186,7 +186,9 @@ Commit a baseline (`swiftui-stability dump MyApp/` → `stability/baseline.stabi
     /tmp/ssa/.build/release/swiftui-stability check MyApp/ --ignore-non-regressive
 ```
 
-To accept an intended change, run `dump` again and commit the updated baseline together with the code.
+The baseline has each view's skippability, its properties' stability, and how many warnings it has per rule (`[closure-captures-self] 2`). Info and ignored findings aren't recorded, nor is `any-view` (its property is already recorded as unstable), and neither are line numbers, so moving code doesn't change the file. `check` reports a new warning as `+ ProfileScreen [closure-captures-self] (1)   ← regression`.
+
+To accept an intended change, run `dump` again and commit the updated baseline together with the code. Baselines from 0.8 and earlier don't record warnings: `check` still works with them, but says so and skips that part until you run `dump`. Older versions can't read the new file, so update the version your CI uses at the same time.
 
 ### Xcode Cloud and other CI building with the plugin
 
