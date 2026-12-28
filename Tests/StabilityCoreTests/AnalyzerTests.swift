@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import StabilityCore
 
@@ -192,4 +193,58 @@ private func property(_ report: ViewReport?, _ name: String) -> PropertyReport? 
     """)
     #expect(views["V"]?.properties.map(\.wrapper) == [nil, nil, "State"])
     #expect(property(views["V"], "action")?.stability == .runtime)
+}
+
+private func rules(_ body: String) -> [String] {
+    Analyzer.analyze([SourceFile(path: "V.swift", text: "struct V: View { var body: some View { \(body) } }")])
+        .flatMap(\.findings).map(\.rule)
+}
+
+@Test func forEachOverAStoredPropertyIsNotATransform() {
+    #expect(rules("ForEach(model.filteredItems) { Text($0.name) }").isEmpty)
+    #expect(rules("ForEach(model.sortedRows) { Text($0.name) }").isEmpty)
+    #expect(rules("List(model.prefixes) { Text($0.name) }").isEmpty)
+}
+
+@Test func forEachTransformCallsAreFlagged() {
+    #expect(rules("ForEach(items.filter { $0.isOn }) { Text($0.name) }") == ["foreach-inline-transform"])
+    #expect(rules("ForEach(items.sorted(by: <)) { Text($0.name) }") == ["foreach-inline-transform"])
+    #expect(rules("ForEach(Array(items.prefix(3))) { Text($0.name) }") == ["foreach-inline-transform"])
+    #expect(rules("ForEach(model.items.reversed()) { Text($0.name) }") == ["foreach-inline-transform"])
+}
+
+@Test func enumeratedWithAnElementIDKeepsIdentity() {
+    #expect(rules("ForEach(Array(items.enumerated()), id: \\.element.id) { Text($1.name) }").isEmpty)
+    #expect(rules("ForEach(Array(items.enumerated()), id: \\.offset) { Text($1.name) }") == ["foreach-indices"])
+    #expect(rules("ForEach(items.indices) { Text(items[$0].name) }") == ["foreach-indices"])
+    // The id is fine, the filtering isn't.
+    #expect(rules("ForEach(Array(items.filter(isOn).enumerated()), id: \\.element.id) { Text($1.name) }") == ["foreach-inline-transform"])
+}
+
+@Test func recursiveTypesGetTheSameVerdictInAnyOrder() {
+    let types = """
+    struct Node { let peers: [Peer]; let content: AnyView }
+    struct Peer { let nodes: [Node] }
+    struct A: View { let node: Node; var body: some View { EmptyView() } }
+    struct B: View { let peer: Peer; var body: some View { EmptyView() } }
+    """
+    // Views are analyzed by name, so renaming them reverses which type is classified first.
+    let swapped = types.replacingOccurrences(of: "struct A:", with: "struct C:")
+    for source in [types, swapped] {
+        let reports = Analyzer.analyze([SourceFile(path: "V.swift", text: source)])
+        #expect(reports.map(\.skippable) == [.no, .no])
+    }
+}
+
+@Test func buildLogSummaryLeavesOutIgnoredWarnings() {
+    let reports = Analyzer.analyze([SourceFile(path: "V.swift", text: """
+    // swiftui-stability:ignore stability — intended
+    struct V: View {
+        // swiftui-stability:ignore any-view — intended
+        let content: AnyView
+        var body: some View { content }
+    }
+    """)])
+    #expect(XcodeDiagnostics.render(reports).isEmpty)
+    #expect(XcodeDiagnostics.summary(reports, reportPath: nil).contains("1 can't skip. 0 warnings in the Issue navigator."))
 }

@@ -276,26 +276,49 @@ private final class BodyScanner: SyntaxVisitor {
                                     line: line))
         }
         if callee == "ForEach" || callee == "List" {
-            if let id = node.arguments.first(where: { $0.label?.text == "id" }),
-               id.expression.trimmedDescription == "\\.self" {
+            let id = node.arguments.first { $0.label?.text == "id" }?.expression.trimmedDescription
+            if id == "\\.self" {
                 findings.append(Finding(rule: "foreach-id-self", severity: .info,
                                         message: "\(callee!)(id: \\.self) identifies rows by value: duplicate or edited values change identity and break animations. Prefer Identifiable or a stable id.",
                                         line: line))
             }
             if let data = node.arguments.first, data.label == nil {
                 let text = data.expression.trimmedDescription
-                if text.hasSuffix(".indices") || text.contains(".enumerated()") {
+                let calls = MethodCalls.names(in: data.expression)
+                // `id: \.element.id` on enumerated pairs identifies rows by the element, not its position.
+                let idRoot = id?.split(separator: ".").dropFirst().first
+                let identifiesElement = idRoot == "element" || idRoot == "1"
+                if text.hasSuffix(".indices") || (calls.contains("enumerated") && !identifiesElement) {
                     findings.append(Finding(rule: "foreach-indices", severity: .warning,
                                             message: "\(callee!) over `\(text)` ties row identity to position: inserting or deleting re-identifies every row after it.",
                                             line: line))
-                } else if let transform = [".filter", ".sorted", ".map", ".compactMap", ".reversed()", ".prefix", ".shuffled()"]
-                    .first(where: text.contains) {
+                } else if let transform = ["filter", "sorted", "map", "compactMap", "reversed", "prefix", "shuffled"]
+                    .first(where: calls.contains) {
                     findings.append(Finding(rule: "foreach-inline-transform", severity: .warning,
-                                            message: "\(callee!) over `\(text)` runs \(transform) on every body evaluation and builds a new collection each time. Compute it once in the model.",
+                                            message: "\(callee!) over `\(text)` runs .\(transform) on every body evaluation and builds a new collection each time. Compute it once in the model.",
                                             line: line))
                 }
             }
         }
+        return .visitChildren
+    }
+}
+
+/// Methods an expression calls while it's evaluated: `items.filter { … }.sorted()` → `filter`, `sorted`, but nothing for
+/// the property `model.filteredItems`. Calls inside closures belong to the method that runs them.
+private final class MethodCalls: SyntaxVisitor {
+    private var names: Set<String> = []
+
+    static func names(in expr: ExprSyntax) -> Set<String> {
+        let visitor = MethodCalls(viewMode: .sourceAccurate)
+        visitor.walk(expr)
+        return visitor.names
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if let member = node.calledExpression.as(MemberAccessExprSyntax.self) { names.insert(member.declName.baseName.text) }
         return .visitChildren
     }
 }
