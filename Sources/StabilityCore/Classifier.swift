@@ -7,7 +7,13 @@ struct Classification: Equatable {
 final class Classifier {
     private let index: TypeIndex
     private var cache: [String: Classification] = [:]
-    private var inProgress: Set<String> = []
+    /// Types being classified, with their depth in the recursion.
+    private var inProgress: [String: Int] = [:]
+    /// Results inside an unfinished cycle, with the depth of the outermost type they still wait for. Good enough
+    /// for that type's own result, which includes everything the cycle reaches, but not to keep afterwards.
+    private var provisional: [String: (result: Classification, waitsFor: Int)] = [:]
+    /// The outermost in-progress type the current classification ran into.
+    private var waitsFor = Int.max
 
     init(index: TypeIndex) {
         self.index = index
@@ -84,12 +90,29 @@ final class Classifier {
             return .init(stability: .unknown, reason: "`\(name)` is declared outside the analyzed sources")
         }
         if let cached = cache[qualified] { return cached }
+        if let known = provisional[qualified] {
+            waitsFor = min(waitsFor, known.waitsFor)
+            return known.result
+        }
         // A recursive type (`indirect enum Tree`) is as stable as its other members; assume stable meanwhile.
-        if inProgress.contains(qualified) { return .init(stability: .stable, reason: "recursive") }
-        inProgress.insert(qualified)
+        if let depth = inProgress[qualified] {
+            waitsFor = min(waitsFor, depth)
+            return .init(stability: .stable, reason: "recursive")
+        }
+        let depth = inProgress.count
+        let outerWaitsFor = waitsFor
+        waitsFor = .max
+        inProgress[qualified] = depth
         let result = classify(decl)
-        inProgress.remove(qualified)
-        cache[qualified] = result
+        inProgress[qualified] = nil
+        if waitsFor < depth {
+            provisional[qualified] = (result, waitsFor)
+            waitsFor = min(waitsFor, outerWaitsFor)
+        } else {
+            cache[qualified] = result
+            provisional = provisional.filter { $0.value.waitsFor < depth }
+            waitsFor = outerWaitsFor
+        }
         return result
     }
 

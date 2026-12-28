@@ -40,10 +40,11 @@ public enum XcodeDiagnostics {
     public static func summary(_ reports: [ViewReport], reportPath: String?) -> String {
         let count = { (s: Skippability) in reports.filter { $0.skippable == s }.count }
         let warnings = reports.flatMap(\.findings).filter { $0.severity == .warning }
-        var lines = [
-            "SwiftUI stability: \(reports.count) views: \(count(.yes)) skippable, \(count(.depends)) depend on their callers, \(count(.no)) can't skip. \(warnings.count + count(.no)) warning\(warnings.count + count(.no) == 1 ? "" : "s") in the Issue navigator.",
-        ]
         let blocked = reports.filter { $0.skippable == .no && !$0.stabilityWarningIgnored }
+        let shown = warnings.count + blocked.count
+        var lines = [
+            "SwiftUI stability: \(reports.count) views: \(count(.yes)) skippable, \(count(.depends)) depend on their callers, \(count(.no)) can't skip. \(shown) warning\(shown == 1 ? "" : "s") in the Issue navigator.",
+        ]
         if !blocked.isEmpty {
             lines.append("Can't skip body (unstable inputs):")
             for report in blocked {
